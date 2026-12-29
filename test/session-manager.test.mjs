@@ -652,6 +652,15 @@ await check('browser bundle registers itself under the published package name', 
   assert.equal(moduleId, pkg.name)
 })
 
+await check('settings panel defines its theme tokens outside the overlay', () => {
+  const root = path.join(HERE, '..')
+  const client = readFileSync(path.join(root, 'client.js'), 'utf8')
+  const tokenHost = client.match(/\.sm-overlay,\s*\.sm-settings\s*\{([\s\S]*?)\}/)?.[1] ?? ''
+  for (const token of ['accent', 'text', 'muted', 'faint', 'surface', 'surface-2', 'border', 'border-strong', 'danger']) {
+    assert.match(tokenHost, new RegExp(`--sm-${token}:`))
+  }
+})
+
 for (const dispose of ctx._disposers) dispose()
 await fsp.rm(TMP, { recursive: true, force: true })
 console.log(`\nALL ${passed} CHECKS PASSED`)

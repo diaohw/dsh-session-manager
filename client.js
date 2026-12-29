@@ -2813,7 +2813,7 @@ window.__ModuleLoader__.load({
 .sm-empty h3 { margin: 0 0 5px; font-size: 16px; font-weight: 650; }
 .sm-empty p { margin: 0; max-width: 425px; color: var(--sm-muted); font-size: 12.5px; line-height: 1.7; }
 .sm-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
-    .sm-overlay {
+    .sm-overlay, .sm-settings {
       --sm-accent: var(--dsw-alias-state-business-primary, #4d63f6);
       --sm-text: var(--dsw-alias-label-primary, #171923);
       --sm-muted: var(--dsw-alias-label-secondary, #5f6678);
@@ -2824,6 +2824,8 @@ window.__ModuleLoader__.load({
       --sm-border-strong: var(--dsw-alias-border-l4, rgba(15, 23, 42, .16));
       --sm-danger: var(--dsw-alias-state-error-primary, #d73c45);
       --sm-success: #0d9f6d;
+    }
+    .sm-overlay {
       position: fixed; inset: 0; z-index: 12000; display: flex; align-items: center; justify-content: center; padding: 20px;
       background: rgba(13, 18, 38, .46); backdrop-filter: blur(5px); animation: sm-fade .16s ease both;
       color: var(--sm-text); font-family: inherit; font-size: 14px; line-height: 1.5;
@@ -2922,7 +2924,7 @@ window.__ModuleLoader__.load({
 .sm-context-item.is-danger:hover, .sm-context-item.is-danger:focus-visible { background: color-mix(in srgb, var(--sm-danger) 9%, transparent); }
 @keyframes sm-context-in { from { opacity: 0; transform: translateY(-3px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .sm-rail-icon { display: block; }
-.sm-settings { display: flex; flex-direction: column; gap: 10px; max-width: 760px; }
+    .sm-settings { display: flex; flex-direction: column; gap: 10px; max-width: 760px; color: var(--sm-text); }
 .sm-settings-lead { margin: 0 0 3px; color: var(--sm-muted); font-size: 12.5px; line-height: 1.6; }
 .sm-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 13px 15px; border: 1px solid var(--sm-border); border-radius: 14px; background: var(--sm-surface); }
 .sm-setting-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
