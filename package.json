@@ -1,0 +1,59 @@
+{
+  "name": "@diaohw/dsh-session-manager",
+  "version": "1.0.0",
+  "description": "会话管理工作台：按工作区整理、重命名、移动和删除 DeepSeek Harness 会话，支持删除单轮问答。",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "cordis",
+    "session-manager",
+    "workspace"
+  ],
+  "license": "MIT",
+  "author": "diaohw",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/diaohw/dsh-session-manager.git"
+  },
+  "homepage": "https://github.com/diaohw/dsh-session-manager#readme",
+  "bugs": {
+    "url": "https://github.com/diaohw/dsh-session-manager/issues"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.4.0-rc.1"
+  },
+  "scripts": {
+    "test": "node test/session-manager.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1"
+  }
+}

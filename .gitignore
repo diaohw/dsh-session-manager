@@ -1,0 +1,8 @@
+node_modules/
+test/test-runtime/
+coverage/
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
