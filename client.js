@@ -7,7 +7,7 @@
  * 所有数据与操作通过同源 /session-manager/api/* 与 Host 半通讯。
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-session-manager',
+  id: '@diaohw/dsh-session-manager',
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
@@ -3150,7 +3150,7 @@ window.__ModuleLoader__.load({
         ctx.slots.register(
           {
             name: 'plugins.bundle.config',
-            key: 'dsh-session-manager',
+            key: '@diaohw/dsh-session-manager',
             inject: () => ({ configForm: ctx.configForms.get('dsh-session-manager') }),
           },
           SessionManagerSettings,

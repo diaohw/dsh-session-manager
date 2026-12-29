@@ -632,6 +632,26 @@ await check('workspace rename and unregister-only delete', async () => {
   const o = await getOverview(); assert.equal(o.workspaces.some(w => w.id === betaId), false)
 })
 
+await check('settings form is registered under the scoped package name and its config namespace', () => {
+  const root = path.join(HERE, '..')
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+  const client = readFileSync(path.join(root, 'client.js'), 'utf8')
+  const slotKey = client.match(/name:\s*'plugins\.bundle\.config'[\s\S]{0,160}?key:\s*'([^']+)'/)?.[1]
+  assert.equal(slotKey, pkg.name)
+  assert.equal(pkg.name, '@diaohw/dsh-session-manager')
+  const namespace = client.match(/configForms\.get\('([^']+)'\)/)?.[1]
+  assert.equal(namespace, 'dsh-session-manager')
+  assert.match(client, /const form = props\.configForm/)
+})
+
+await check('browser bundle registers itself under the published package name', () => {
+  const root = path.join(HERE, '..')
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+  const client = readFileSync(path.join(root, 'client.js'), 'utf8')
+  const moduleId = client.match(/window\.__ModuleLoader__\.load\(\{\s*id:\s*'([^']+)'/)?.[1]
+  assert.equal(moduleId, pkg.name)
+})
+
 for (const dispose of ctx._disposers) dispose()
 await fsp.rm(TMP, { recursive: true, force: true })
 console.log(`\nALL ${passed} CHECKS PASSED`)

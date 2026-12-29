@@ -1,6 +1,6 @@
 {
   "name": "@diaohw/dsh-session-manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "会话管理工作台：按工作区整理、重命名、移动和删除 DeepSeek Harness 会话，支持删除单轮问答。",
   "type": "module",
   "main": "./index.js",
