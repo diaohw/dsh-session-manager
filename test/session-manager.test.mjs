@@ -693,6 +693,8 @@ await check('edit-resend actions register on user messages and pending input wit
   assert.match(client, /conversation\.updateQueue\(itemId,\s*\{\s*kind:\s*'remove'\s*\}\)/)
   assert.match(client, /input\.setDraft\(text\)/)
   assert.match(client, /moduleObject\.exports\.inject = \[[^\]]*'conversation'[^\]]*\]/)
+  assert.match(client, /'aria-label': '编辑重发这条消息',\s*title: '编辑'/)
+  assert.doesNotMatch(client, /h\('span', null, (?:busy[^\n]*?)?'编辑重发'\)/)
   assert.doesNotMatch(client, /会话管理调试已加载|会话管理·调试/)
 })
 

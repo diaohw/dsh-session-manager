@@ -1742,11 +1742,10 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'sm-turn-delete sm-edit-resend',
           'aria-label': '编辑重发这条消息',
-          title: '删除这条消息及其后的回复，并把原文填回输入框',
+          title: '编辑',
           onClick: () => requestEditMessageAction(managerCtx, sessionId, messageId),
         },
         h(Icon, { name: 'edit', size: 13 }),
-        h('span', null, '编辑重发'),
       )
     }
 
@@ -1838,9 +1837,11 @@ window.__ModuleLoader__.load({
           const editable = text !== null
           const summary = editable ? compactDraftPreview(text) : '含图片或附件的消息'
           const busy = busyId !== null && busyId === row.id
-          const title = editable
-            ? '将这条待发送消息移出队列，把原文填回输入框后再编辑发送'
-            : '这条待发送消息包含图片或附件，暂不支持编辑重发'
+          const title = busy
+            ? '正在移出…'
+            : editable
+              ? '编辑'
+              : '这条待发送消息包含图片或附件，暂不支持编辑重发'
           return h(
             'div',
             { className: 'sm-queue-resend-row', key: row.id },
@@ -1858,7 +1859,6 @@ window.__ModuleLoader__.load({
                 onClick: () => moveToComposer(row),
               },
               h(Icon, { name: 'edit', size: 13 }),
-              h('span', null, busy ? '正在移出…' : '编辑重发'),
             ),
           )
         }),
