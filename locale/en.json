@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session workspace manager",
-    "description": "Organize DeepSeek Harness sessions by workspace: search, rename, move, archive, and delete sessions, remove individual question-and-answer turns, and automatically archive ungrouped background memory helper sessions."
+    "description": "Organize DeepSeek Harness sessions by workspace: search, rename, move, archive, and delete sessions, remove individual question-and-answer turns, edit and resend sent or queued plain-text messages, and automatically archive ungrouped background memory helper sessions."
   }
 }

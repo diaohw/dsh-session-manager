@@ -15,7 +15,7 @@ await fsp.mkdir(TMP, { recursive: true })
 
 // Load the source as an ES module while exposing the otherwise-private helpers.
 const instrumented = path.join(TMP, 'instrumented-host.mjs')
-await fsp.writeFile(instrumented, readFileSync(SOURCE, 'utf8') + '\nexport { projectKey, encodeSegment, scanZstdFrames, moveSession, deleteSession, createWorkspace, renameWorkspace, readOverview, removeTurnRange };\n')
+await fsp.writeFile(instrumented, readFileSync(SOURCE, 'utf8') + '\nexport { projectKey, encodeSegment, scanZstdFrames, moveSession, deleteSession, createWorkspace, renameWorkspace, readOverview, removeTurnRange, findEditableMessageTarget };\n')
 const mod = await import(pathToFileURL(instrumented).href)
 const { projectKey, encodeSegment, scanZstdFrames } = mod
 
@@ -600,6 +600,102 @@ await check('removeTurnRange renumbers surviving turns and every turn coordinate
   assert.deepEqual(next.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['question 1', 'question 3'])
 })
 
+await check('findEditableMessageTarget returns the complete original text and rejects unsupported messages', () => {
+  const id = 'session-edit-target'
+  const { events } = makeLifecycleSession(id, canonA)
+  const target = mod.findEditableMessageTarget(events, `user-${id}-2`)
+  assert.equal(target.text, 'question 2')
+  assert.equal(target.range.turn, 2)
+  assert.equal(target.affectedTurns, 2)
+
+  const multiBlock = structuredClone(events)
+  multiBlock.find(e => e.type === 'user/message' && e.data.id === `user-${id}-2`).data.content = [
+    { type: 'text', text: 'first line\n' },
+    { type: 'text', text: 'second line' },
+  ]
+  assert.equal(mod.findEditableMessageTarget(multiBlock, `user-${id}-2`).text, 'first line\nsecond line')
+
+  const attachment = structuredClone(events)
+  attachment.find(e => e.type === 'user/message' && e.data.id === `user-${id}-2`).data.content = [
+    { type: 'text', text: 'look' },
+    { type: 'image', data: {} },
+  ]
+  assert.throws(
+    () => mod.findEditableMessageTarget(attachment, `user-${id}-2`),
+    err => err.status === 409 && err.code === 'message-contains-attachments',
+  )
+
+  const assistantSourced = structuredClone(events)
+  assistantSourced.find(e => e.type === 'user/message' && e.data.id === `user-${id}-2`).data.source = { kind: 'assistant' }
+  assert.throws(
+    () => mod.findEditableMessageTarget(assistantSourced, `user-${id}-2`),
+    err => err.status === 409 && err.code === 'message-not-editable',
+  )
+  assert.throws(
+    () => mod.findEditableMessageTarget(events, 'missing-message'),
+    err => err.status === 404 && err.code === 'message-not-found',
+  )
+
+  const duplicatePrompt = structuredClone(events)
+  const secondPrompt = duplicatePrompt.find(e => e.type === 'user/message' && e.data.id === `user-${id}-2`)
+  const originalSeq = secondPrompt.seq
+  const earlierPrompt = structuredClone(secondPrompt)
+  earlierPrompt.data.id = 'earlier-prompt-in-same-turn'
+  earlierPrompt.seq = originalSeq - 0.5
+  earlierPrompt.data.content = [{ type: 'text', text: 'earlier prompt typed as another user message' }]
+  secondPrompt.seq = originalSeq + 0.5
+  duplicatePrompt.splice(duplicatePrompt.indexOf(secondPrompt), 0, earlierPrompt)
+  assert.throws(
+    () => mod.findEditableMessageTarget(duplicatePrompt, `user-${id}-2`),
+    err => err.status === 409 && err.code === 'message-not-turn-start',
+  )
+})
+
+await check('message edit preview returns full prompt, affected turns, and live-session state', async () => {
+  const id = 'session-message-edit-preview-test'
+  const file = sessionFile(id, canonA, false)
+  const { header, events } = makeLifecycleSession(id, canonA)
+  await fsp.mkdir(path.dirname(file), { recursive: true })
+  await fsp.writeFile(file, [JSON.stringify(header), ...events.map(e => JSON.stringify(e))].join('\n') + '\n')
+  await registry.prime()
+  await registry.get(alphaId).attachSession(id)
+  const messageId = `user-${id}-2`
+  const preview = await api('/session/message/edit-preview', { sessionId: id, messageId })
+  assert.equal(preview.status, 200, JSON.stringify(preview.body))
+  assert.equal(preview.body.ok, true)
+  assert.equal(preview.body.sessionId, id)
+  assert.equal(preview.body.messageId, messageId)
+  assert.equal(preview.body.turn, 2)
+  assert.equal(preview.body.text, 'question 2')
+  assert.equal(preview.body.affectedTurns, 2)
+  assert.equal(preview.body.running, false)
+
+  runningIds = new Set([id])
+  try {
+    const livePreview = await api('/session/message/edit-preview', { sessionId: id, messageId })
+    assert.equal(livePreview.status, 200, JSON.stringify(livePreview.body))
+    assert.equal(livePreview.body.running, true)
+    const blocked = await api('/session/message/edit', { sessionId: id, messageId })
+    assert.equal(blocked.status, 409)
+    assert.equal(blocked.body.code, 'session-live')
+  } finally {
+    runningIds = new Set()
+  }
+  await api('/session/delete', { sessionId: id })
+})
+
+await check('edit-resend actions register on user messages and pending input without debug code', () => {
+  const root = path.join(HERE, '..')
+  const client = readFileSync(path.join(root, 'client.js'), 'utf8')
+  assert.doesNotThrow(() => new Function(client))
+  assert.match(client, /name:\s*'conversation\.chat\.user-actions'[\s\S]{0,120}?id:\s*'session-manager\.edit-resend'/)
+  assert.match(client, /name:\s*'conversation\.input\.dock'[\s\S]{0,120}?id:\s*'session-manager\.edit-resend-queue'/)
+  assert.match(client, /conversation\.updateQueue\(itemId,\s*\{\s*kind:\s*'remove'\s*\}\)/)
+  assert.match(client, /input\.setDraft\(text\)/)
+  assert.match(client, /moduleObject\.exports\.inject = \[[^\]]*'conversation'[^\]]*\]/)
+  assert.doesNotMatch(client, /会话管理调试已加载|会话管理·调试/)
+})
+
 const lifecycleValidatorAvailable = Boolean(process.versions.electron)
 if (lifecycleValidatorAvailable) {
   await check('delete turn route writes a log accepted by the installed DSH format validator', async () => {
@@ -616,6 +712,28 @@ if (lifecycleValidatorAvailable) {
     assert.deepEqual(after.filter(e => e.type === 'turn/start').map(e => e.data.turn), [1, 2])
     assert.deepEqual(after.filter(e => e.type === 'turn/end').map(e => e.data.turn), [1, 2])
     assert.deepEqual(after.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['question 1', 'question 3'])
+    for (const [index, event] of after.entries()) assert.equal(event.seq, index)
+    await api('/session/delete', { sessionId: id })
+  })
+
+  await check('message edit route truncates the branch, returns the original prompt, and writes a validator-accepted log', async () => {
+    const id = 'session-message-edit-route-test'
+    const file = sessionFile(id, canonA, false)
+    const { header, events } = makeLifecycleSession(id, canonA)
+    await fsp.mkdir(path.dirname(file), { recursive: true })
+    await fsp.writeFile(file, [JSON.stringify(header), ...events.map(e => JSON.stringify(e))].join('\n') + '\n')
+    await registry.prime()
+    await registry.get(alphaId).attachSession(id)
+    const r = await api('/session/message/edit', { sessionId: id, messageId: `user-${id}-2` })
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    assert.equal(r.body.turn, 2)
+    assert.equal(r.body.text, 'question 2')
+    assert.equal(r.body.affectedTurns, 2)
+    assert.equal(r.body.messageId, `user-${id}-2`)
+    const after = decodeFile(file).lines.slice(1).map(line => JSON.parse(line))
+    assert.deepEqual(after.filter(e => e.type === 'turn/start').map(e => e.data.turn), [1])
+    assert.deepEqual(after.filter(e => e.type === 'turn/end').map(e => e.data.turn), [1])
+    assert.deepEqual(after.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['question 1'])
     for (const [index, event] of after.entries()) assert.equal(event.seq, index)
     await api('/session/delete', { sessionId: id })
   })

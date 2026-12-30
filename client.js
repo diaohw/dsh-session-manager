@@ -1159,6 +1159,135 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function EditMessageResendDialog({ session, messageId, onClose, onEdited }) {
+      const [info, setInfo] = useState(null)
+      const [running, setRunning] = useState(Boolean(session.running))
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState(false)
+
+      useEffect(() => {
+        let cancelled = false
+        setLoading(true)
+        setError('')
+        setInfo(null)
+        apiRequest('POST', '/session/message/edit-preview', { sessionId: session.id, messageId })
+          .then(result => {
+            if (cancelled) return
+            setInfo(result)
+            setRunning(Boolean(result.running))
+          })
+          .catch(err => {
+            if (!cancelled) setError(err && err.message ? err.message : '读取原消息失败，请重试。')
+          })
+          .finally(() => {
+            if (!cancelled) setLoading(false)
+          })
+        return () => {
+          cancelled = true
+        }
+      }, [session.id, messageId])
+
+      async function confirm() {
+        if (busy || loading || running || !info) return
+        setError('')
+        setBusy(true)
+        let result
+        try {
+          result = await apiRequest('POST', '/session/message/edit', { sessionId: session.id, messageId })
+        } catch (err) {
+          setError(err && err.message ? err.message : '编辑重发失败，请重试。')
+          setBusy(false)
+          return
+        }
+        try {
+          if (onEdited) await onEdited(result)
+        } catch (err) {
+          setError('原消息已删除，但回填输入框失败：' + (err && err.message ? err.message : '请手动重新输入上方原文。'))
+          setBusy(false)
+          return
+        }
+        setBusy(false)
+        if (onClose) onClose()
+      }
+
+      const disabled = busy || loading || running || !info
+      const affectedTurns = info && Number.isFinite(info.affectedTurns) ? info.affectedTurns : 0
+
+      return h(
+        Modal,
+        {
+          title: '编辑并重新发送这条消息？',
+          description: '会从这条消息开始截断当前对话分支，并把原始内容填回输入框。',
+          icon: 'edit',
+          tone: 'danger',
+          onClose: busy ? () => {} : onClose,
+        },
+        h(
+          'div',
+          { className: 'sm-danger-body' },
+          h(
+            'div',
+            { className: 'sm-delete-target' },
+            h('span', { className: 'sm-delete-glyph' }, h(Icon, { name: 'chat', size: 20 })),
+            h(
+              'div',
+              null,
+              h('strong', null, session.title || '未命名会话'),
+              h(
+                'span',
+                null,
+                loading
+                  ? '正在读取原消息…'
+                  : info
+                    ? '第 ' + info.turn + ' 轮 · 将移除本消息及其后共 ' + affectedTurns + ' 轮问答'
+                    : '未找到可编辑的消息',
+              ),
+            ),
+          ),
+          info
+            ? h(
+                'div',
+                { className: 'sm-edit-preview' },
+                h('span', { className: 'sm-edit-preview-label' }, '原始消息内容'),
+                h('p', { className: 'sm-edit-preview-text' }, info.text || '（空消息）'),
+              )
+            : null,
+          info
+            ? h(
+                'div',
+                { className: 'sm-warning-box' },
+                h(Icon, { name: 'alert', size: 19 }),
+                h(
+                  'p',
+                  null,
+                  '本消息及其之后的 ' + affectedTurns + ' 轮问答会被永久删除，且无法撤销。原始内容会填回输入框，并替换输入框里已有的草稿文字。',
+                ),
+              )
+            : null,
+          running
+            ? h(
+                'p',
+                { className: 'sm-form-error', role: 'alert' },
+                h(Icon, { name: 'info', size: 15 }),
+                '这个会话正在运行。请先停止当前轮次，再回来编辑重发。',
+              )
+            : null,
+          error ? h('p', { className: 'sm-form-error', role: 'alert' }, h(Icon, { name: 'alert', size: 15 }), error) : null,
+          h(
+            'div',
+            { className: 'sm-form-actions' },
+            h(Button, { variant: 'ghost', onClick: onClose, disabled: busy }, '取消'),
+            h(
+              Button,
+              { variant: 'danger', icon: 'edit', onClick: confirm, disabled },
+              busy ? '正在处理…' : '删除并回填原文',
+            ),
+          ),
+        ),
+      )
+    }
+
     function DeleteWorkspaceDialog({ workspace, sessionCount, onClose, onConfirm }) {
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
@@ -1440,6 +1569,84 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function editableUserText(content) {
+      if (typeof content === 'string') return content
+      if (!Array.isArray(content) || content.length === 0) return null
+      if (!content.every(block => block && block.type === 'text' && typeof block.text === 'string')) return null
+      return content.map(block => block.text).join('')
+    }
+
+    function compactDraftPreview(text) {
+      const oneLine = String(text || '').replace(/\s+/g, ' ').trim()
+      if (!oneLine) return '（空消息）'
+      return oneLine.length > 56 ? oneLine.slice(0, 55) + '…' : oneLine
+    }
+
+    function resolveSessionInput(ctx, sessionId) {
+      const sessions = ctx && ctx.sessions
+      if (!sessions || typeof sessions.scope !== 'function') {
+        throw new Error('当前会话尚未就绪，无法访问输入框。')
+      }
+      const actx = sessions.scope(sessionId)
+      if (!actx) throw new Error('当前会话未打开或已切换，无法访问输入框。')
+      let conversation
+      try {
+        if (typeof actx.get === 'function') conversation = actx.get('conversation')
+      } catch (err) {
+        console.warn('[dsh-session-manager] resolve conversation service failed', err)
+      }
+      if (!conversation) conversation = ctx && ctx.conversation
+      if (!conversation || !conversation.input || typeof conversation.input.for !== 'function') {
+        throw new Error('聊天输入服务不可用，请刷新页面后重试。')
+      }
+      const input = conversation.input.for(actx)
+      if (!input || typeof input.setDraft !== 'function') {
+        throw new Error('聊天输入框不可用，请刷新页面后重试。')
+      }
+      return { actx, conversation, input }
+    }
+
+    function writeComposerDraft(ctx, sessionId, text) {
+      const { input } = resolveSessionInput(ctx, sessionId)
+      let snapshot
+      try {
+        snapshot = input.state && typeof input.state.getSnapshot === 'function' ? input.state.getSnapshot() : undefined
+      } catch (err) {
+        snapshot = undefined
+      }
+      const attachmentCount = snapshot && Array.isArray(snapshot.attachmentIds) ? snapshot.attachmentIds.length : 0
+      input.setDraft(text)
+      try {
+        if (typeof input.focus === 'function') input.focus()
+      } catch (err) {
+        console.warn('[dsh-session-manager] focus composer failed', err)
+      }
+      try {
+        if (typeof input.notify === 'function') {
+          input.notify(
+            'info',
+            attachmentCount > 0
+              ? '已将原文填回输入框；输入框原有的附件仍保留，请确认后再发送。'
+              : '已将原文填回输入框，编辑后可重新发送。',
+          )
+        }
+      } catch (err) {
+        console.warn('[dsh-session-manager] composer notification failed', err)
+      }
+    }
+
+    async function requeueMessageToDraft(ctx, sessionId, itemId, content) {
+      const text = editableUserText(content)
+      if (text === null) throw new Error('这条待发送消息包含图片或附件，暂不支持编辑重发。')
+      const { conversation } = resolveSessionInput(ctx, sessionId)
+      if (typeof conversation.updateQueue !== 'function') {
+        throw new Error('当前会话暂不支持修改待发送队列，请刷新页面后重试。')
+      }
+      await conversation.updateQueue(itemId, { kind: 'remove' })
+      writeComposerDraft(ctx, sessionId, text)
+      return { text }
+    }
+
     function sessionForAction(overview, sessionId, displayTitle) {
       const found = overview.sessions.find(session => session.id === sessionId)
       return found || {
@@ -1513,6 +1720,36 @@ window.__ModuleLoader__.load({
       })()
     }
 
+    function requestEditMessageAction(ctx, sessionId, messageId) {
+      void (async () => {
+        try {
+          const overview = await readOverviewForAction()
+          setSessionActionView({
+            kind: 'message-edit',
+            session: sessionForAction(overview, sessionId, '未命名会话'),
+            messageId,
+          })
+        } catch (err) {
+          notifySessionActionError(ctx, err, '加载会话信息失败，请稍后重试。')
+        }
+      })()
+    }
+
+    function UserMessageEditResendAction({ messageId, sessionId, managerCtx }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'sm-turn-delete sm-edit-resend',
+          'aria-label': '编辑重发这条消息',
+          title: '删除这条消息及其后的回复，并把原文填回输入框',
+          onClick: () => requestEditMessageAction(managerCtx, sessionId, messageId),
+        },
+        h(Icon, { name: 'edit', size: 13 }),
+        h('span', null, '编辑重发'),
+      )
+    }
+
     function AssistantTurnDeleteAction({ messageId, sessionId, managerCtx }) {
       return h(
         'button',
@@ -1546,6 +1783,86 @@ window.__ModuleLoader__.load({
           h(Icon, { name: 'trash', size: 13 }),
           h('span', null, '删除本轮问答'),
         ),
+      )
+    }
+
+    function QueuedMessageEditResendActions({ sessionId, useProjection, useSession, editResendQueue }) {
+      const inbox = useProjection('inbox')
+      const pendingSubmissions = useSession(session => session.pendingSubmissions)
+      const rows = useMemo(() => {
+        const list = inbox && Array.isArray(inbox['next-turn']) ? inbox['next-turn'] : []
+        const pendingRequestIds = (Array.isArray(pendingSubmissions) ? pendingSubmissions : [])
+          .filter(item => item && item.placement === 'transcript' && typeof item.requestId === 'string')
+          .map(item => item.requestId)
+        if (!pendingRequestIds.length) return list
+        const alreadyInChat = new Set(pendingRequestIds)
+        return list.filter(row => !(
+          row && row.source && row.source.kind === 'user'
+          && typeof row.source.rpcId === 'string'
+          && alreadyInChat.has(row.source.rpcId)
+        ))
+      }, [inbox, pendingSubmissions])
+      const [busyId, setBusyId] = useState(null)
+      const [error, setError] = useState('')
+
+      if (!rows.length && !error) return null
+
+      function moveToComposer(row) {
+        if (busyId !== null || !row || row.id === undefined || typeof editResendQueue !== 'function') return
+        const text = editableUserText(row.content)
+        if (text === null) return
+        setBusyId(row.id)
+        setError('')
+        Promise.resolve(editResendQueue(row.id, row.content))
+          .catch(err => {
+            setError(err && err.message ? err.message : '移出待发送消息失败，请重试。')
+          })
+          .finally(() => {
+            setBusyId(null)
+          })
+      }
+
+      return h(
+        'div',
+        { className: 'sm-queue-resend-actions', role: 'group', 'aria-label': '待发送消息的编辑重发操作' },
+        rows.length > 0
+          ? h(
+              'div',
+              { className: 'sm-queue-resend-head' },
+              h(Icon, { name: 'edit', size: 12 }),
+              h('span', null, '待发送消息'),
+            )
+          : null,
+        rows.map(row => {
+          const text = editableUserText(row.content)
+          const editable = text !== null
+          const summary = editable ? compactDraftPreview(text) : '含图片或附件的消息'
+          const busy = busyId !== null && busyId === row.id
+          const title = editable
+            ? '将这条待发送消息移出队列，把原文填回输入框后再编辑发送'
+            : '这条待发送消息包含图片或附件，暂不支持编辑重发'
+          return h(
+            'div',
+            { className: 'sm-queue-resend-row', key: row.id },
+            h('span', { className: 'sm-queue-resend-preview', title: editable ? (text || '（空消息）') : summary }, summary),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'sm-turn-delete sm-edit-resend',
+                'aria-label': editable
+                  ? '编辑重发待发送消息：' + summary
+                  : '这条待发送消息包含图片或附件，暂不支持编辑重发',
+                title,
+                disabled: busyId !== null || !editable,
+                onClick: () => moveToComposer(row),
+              },
+              h(Icon, { name: 'edit', size: 13 }),
+              h('span', null, busy ? '正在移出…' : '编辑重发'),
+            ),
+          )
+        }),
+        error ? h('p', { className: 'sm-queue-resend-error', role: 'alert' }, error) : null,
       )
     }
 
@@ -1654,6 +1971,36 @@ window.__ModuleLoader__.load({
           onDeleted: turn => {
             try {
               ctx.contextMenus.notify('已删除第 ' + turn + ' 轮问答', true)
+            } catch (err) {
+              console.warn('[dsh-session-manager] notify failed', err)
+            }
+          },
+        })
+      }
+
+      if (view.kind === 'message-edit') {
+        const session = view.session
+        return h(EditMessageResendDialog, {
+          session,
+          messageId: view.messageId,
+          onClose: () => setSessionActionView(null),
+          onEdited: async result => {
+            await refreshAfterSessionAction(ctx)
+            try {
+              const binding = ctx.sessions && typeof ctx.sessions.binding === 'function'
+                ? ctx.sessions.binding(session.id)
+                : undefined
+              const face = binding && binding.session
+              if (face && typeof face.resync === 'function') await face.resync()
+            } catch (err) {
+              console.warn('[dsh-session-manager] resync current conversation failed', err)
+            }
+            if (!result || typeof result.text !== 'string') {
+              throw new Error('服务未返回原始消息内容。')
+            }
+            writeComposerDraft(ctx, session.id, result.text)
+            try {
+              ctx.contextMenus.notify('已删除原消息及其后的回复，原文已填回输入框', true)
             } catch (err) {
               console.warn('[dsh-session-manager] notify failed', err)
             }
@@ -2869,6 +3216,9 @@ window.__ModuleLoader__.load({
 .sm-form-error { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 9px 11px; border-radius: 10px; color: var(--sm-danger); background: color-mix(in srgb, var(--sm-danger) 8%, transparent); font-size: 12.5px; line-height: 1.6; }
 .sm-form-error .sm-icon { margin-top: 2px; flex: 0 0 auto; }
 .sm-form-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 5px; }
+.sm-edit-preview { display: flex; flex-direction: column; gap: 6px; padding: 11px 12px; border: 1px solid var(--sm-border); border-radius: 12px; background: var(--sm-surface-2); }
+.sm-edit-preview-label { color: var(--sm-faint); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+.sm-edit-preview-text { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sm-text); font-size: 12.5px; line-height: 1.65; }
 .sm-moving-session { display: flex; align-items: center; gap: 10px; padding: 10px 11px; border-radius: 13px; background: var(--sm-surface-2); }
 .sm-moving-glyph { display: inline-flex; align-items: center; justify-content: center; width: 33px; height: 33px; flex: 0 0 33px; color: #526bf5; border-radius: 10px; background: color-mix(in srgb, #526bf5 11%, transparent); }
 .sm-moving-copy { display: flex; flex-direction: column; min-width: 0; line-height: 1.45; }
@@ -2999,6 +3349,25 @@ window.__ModuleLoader__.load({
 }
 .sm-turn-delete:hover,
 .sm-turn-delete:focus-visible { opacity: 1; background: color-mix(in srgb, currentColor 8%, transparent); }
+.sm-turn-delete:disabled { opacity: .45; cursor: not-allowed; }
+.sm-turn-delete:disabled:hover { background: transparent; }
+.sm-queue-resend-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 12px;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sm-queue-resend-head { display: flex; align-items: center; gap: 6px; opacity: .68; font-size: 11px; }
+.sm-queue-resend-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sm-queue-resend-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .88; }
+.sm-queue-resend-row .sm-turn-delete { opacity: .9; }
+.sm-queue-resend-error { margin: 0; color: var(--dsw-alias-state-error-primary, #d73c45); font-size: 12px; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) {
   .sm-app *, .sm-app *::before, .sm-app *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
@@ -3215,11 +3584,36 @@ window.__ModuleLoader__.load({
           props => h(StoppedTurnDeleteAction, Object.assign({}, props, { managerCtx: ctx })),
         ),
       )
+
+      ctx.slots.inject('conversation.chat.user-actions', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.chat.user-actions',
+            id: 'session-manager.edit-resend',
+            order: 20,
+          },
+          props => h(UserMessageEditResendAction, Object.assign({}, props, { managerCtx: ctx })),
+        ),
+      )
+
+      ctx.slots.inject('conversation.input.dock', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.input.dock',
+            id: 'session-manager.edit-resend-queue',
+            order: 30,
+            inject: sessionId => ({
+              editResendQueue: (itemId, content) => requeueMessageToDraft(ctx, sessionId, itemId, content),
+            }),
+          },
+          QueuedMessageEditResendActions,
+        ),
+      )
     }
 
     const moduleObject = { exports: {} }
     moduleObject.exports.apply = apply
-    moduleObject.exports.inject = ['slots', 'layout', 'uiWorkspace', 'contextMenus', 'sessions', 'workspaces', 'configForms']
+    moduleObject.exports.inject = ['slots', 'layout', 'uiWorkspace', 'contextMenus', 'sessions', 'workspaces', 'configForms', 'conversation']
     return moduleObject.exports
   },
 })

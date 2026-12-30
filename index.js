@@ -847,10 +847,75 @@ async function listSessionTurns(ctx, body) {
   return { sessionId: id, running: isSessionRunning(ctx, id), turns: buildSessionTurns(log.events), eventCount: log.events.length }
 }
 
+function findEditableMessageTarget(events, messageId) {
+  const eventIndex = events.findIndex(event => event?.type === 'user/message' && event.data?.id === messageId)
+  if (eventIndex < 0) fail(404, 'message-not-found')
+  const event = events[eventIndex]
+  if (event.data?.source?.kind !== 'user') {
+    fail(409, 'message-not-editable', '只有你发送的消息可以编辑重发。')
+  }
+  let text = null
+  if (typeof event.data.content === 'string') {
+    text = event.data.content
+  } else if (
+    Array.isArray(event.data.content)
+    && event.data.content.every(part => part && part.type === 'text' && typeof part.text === 'string')
+  ) {
+    text = event.data.content.map(part => part.text).join('')
+  }
+  if (text === null) {
+    fail(409, 'message-contains-attachments', '这条消息包含图片或附件，暂不支持编辑重发。')
+  }
+
+  const turns = buildSessionTurns(events)
+  let turnIndex = -1
+  for (let index = 0; index < turns.length; index++) {
+    const candidate = turns[index]
+    const endSeq = candidate.endSeq === null ? Infinity : candidate.endSeq
+    if (event.seq >= candidate.startSeq && event.seq <= endSeq) {
+      turnIndex = index
+      break
+    }
+  }
+  if (turnIndex < 0) fail(409, 'message-not-in-turn', '这条消息不在可编辑的问答轮次中。')
+  const range = turns[turnIndex]
+  // Removing a turn removes everything from turn/start to turn/end. Refuse a
+  // user message that shares its turn with an earlier prompt instead of
+  // silently deleting that earlier prompt too.
+  const hasEarlierUserMessage = events.some(item =>
+    item?.type === 'user/message'
+    && item.data?.source?.kind === 'user'
+    && item.seq >= range.startSeq
+    && item.seq < event.seq)
+  if (hasEarlierUserMessage) {
+    fail(409, 'message-not-turn-start', '这条消息和更早的提问属于同一轮，暂不支持单独编辑重发。')
+  }
+  return { text, range, affectedTurns: turns.length - turnIndex }
+}
+
+async function previewSessionMessageEdit(ctx, body) {
+  const id = requireString(body.sessionId, 'sessionId')
+  const messageId = requireString(body.messageId, 'messageId')
+  await ctx.sessionPersistence.flush?.()
+  const snapshot = await getSnapshot(ctx, id)
+  const file = sessionLocation(ctx, snapshot)
+  const log = await readSessionLogFile(file)
+  const target = findEditableMessageTarget(log.events, messageId)
+  return {
+    sessionId: id,
+    messageId,
+    turn: target.range.turn,
+    text: target.text,
+    affectedTurns: target.affectedTurns,
+    running: isSessionRunning(ctx, id),
+  }
+}
+
 async function deleteSessionTurn(ctx, body) {
   const id = requireString(body.sessionId, 'sessionId')
-  const turn = Number(body.turn)
-  if (!Number.isInteger(turn) || turn < 1) fail(400, 'invalid-turn')
+  const messageId = body.messageId === undefined ? null : requireString(body.messageId, 'messageId')
+  const turn = messageId === null ? Number(body.turn) : null
+  if (messageId === null && (!Number.isInteger(turn) || turn < 1)) fail(400, 'invalid-turn')
   if (isSessionRunning(ctx, id)) fail(409, 'session-live')
   await ctx.sessionPersistence.flush?.()
   const snapshot = await getSnapshot(ctx, id)
@@ -858,14 +923,28 @@ async function deleteSessionTurn(ctx, body) {
   const log = await readSessionLogFile(file)
 
   let range = null
-  for (const item of buildSessionTurns(log.events)) {
-    if (item.turn === turn) { range = item; break }
+  let editText = null
+  let affectedTurns = 0
+  if (messageId !== null) {
+    const target = findEditableMessageTarget(log.events, messageId)
+    range = target.range
+    editText = target.text
+    affectedTurns = target.affectedTurns
+  } else {
+    for (const item of buildSessionTurns(log.events)) {
+      if (item.turn === turn) { range = item; break }
+    }
+    if (!range) fail(404, 'turn-not-found')
   }
-  if (!range) fail(404, 'turn-not-found')
   if (!Number.isInteger(log.events[range.startSeq]?.seq) || log.events[range.startSeq].type !== 'turn/start') {
     throw new Error('会话日志中的轮次边界与序号不一致')
   }
-  const endSeq = range.endSeq === null ? (log.events.length ? log.events[log.events.length - 1].seq : range.startSeq) : range.endSeq
+  // Deleting a whole turn removes only that one turn. Editing and resending
+  // a user message is a branch truncation: the edited prompt becomes the new
+  // tail of the conversation, so everything from its turn through the end of
+  // the log (including every later turn) must be removed.
+  const lastSeq = log.events.length ? log.events[log.events.length - 1].seq : range.startSeq
+  const endSeq = messageId !== null || range.endSeq === null ? lastSeq : range.endSeq
   const nextEvents = removeTurnRange(log.events, range.startSeq, endSeq)
   if (nextEvents.length === log.events.length) fail(409, 'turn-delete-noop')
 
@@ -908,7 +987,13 @@ async function deleteSessionTurn(ctx, body) {
   try {
     if (typeof ctx.sessionQuery?.invalidate === 'function') await ctx.sessionQuery.invalidate(id)
   } catch { /* optional cache hint */ }
-  return { id, turn, removedEvents: log.events.length - nextEvents.length, eventCount: nextEvents.length }
+  return {
+    id,
+    turn: range.turn,
+    ...(messageId !== null ? { messageId, text: editText, affectedTurns } : {}),
+    removedEvents: log.events.length - nextEvents.length,
+    eventCount: nextEvents.length,
+  }
 }
 
 /**
@@ -1233,6 +1318,14 @@ export default {
       },
       {
         path: `${PREFIX}/session/turn/delete`,
+        handler: wrap(async req => deleteSessionTurn(ctx, await readJson(req))),
+      },
+      {
+        path: `${PREFIX}/session/message/edit-preview`,
+        handler: wrap(async req => previewSessionMessageEdit(ctx, await readJson(req))),
+      },
+      {
+        path: `${PREFIX}/session/message/edit`,
         handler: wrap(async req => deleteSessionTurn(ctx, await readJson(req))),
       },
       {
